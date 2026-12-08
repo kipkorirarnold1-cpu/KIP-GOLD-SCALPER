@@ -1,0 +1,98 @@
+name: Build KIP GOLD SCALPER APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Find and extract Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIP_FILE="$(find . -maxdepth 3 -type f -iname '*.zip' -print -quit)"
+          if [[ -z "${ZIP_FILE}" ]]; then
+            echo "ERROR: No project ZIP was found in the repository."
+            exit 1
+          fi
+          mkdir -p extracted
+          unzip -q "${ZIP_FILE}" -d extracted
+          SETTINGS_FILE="$(find extracted -type f -name 'settings.gradle.kts' -print -quit)"
+          if [[ -z "${SETTINGS_FILE}" ]]; then
+            echo "ERROR: settings.gradle.kts was not found inside the ZIP."
+            find extracted -maxdepth 5 -type f -print
+            exit 1
+          fi
+          PROJECT_DIR="$(dirname "${SETTINGS_FILE}")"
+          if [[ ! -f "${PROJECT_DIR}/app/build.gradle.kts" ]]; then
+            echo "ERROR: app/build.gradle.kts was not found in ${PROJECT_DIR}/app/"
+            find "${PROJECT_DIR}" -maxdepth 5 -type f -print
+            exit 1
+          fi
+          echo "PROJECT_DIR=${PROJECT_DIR}" >> "${GITHUB_ENV}"
+          echo "Android project located at: ${PROJECT_DIR}"
+
+      - name: Force Java and Kotlin compile tasks to JVM 17
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          s = p.read_text()
+          marker = "// CI: force Java and Kotlin compile task targets to JVM 17"
+          if marker not in s:
+              s += '''\n\n// CI: force Java and Kotlin compile task targets to JVM 17\ntasks.withType<org.gradle.api.tasks.compile.JavaCompile>().configureEach {\n    sourceCompatibility = "17"\n    targetCompatibility = "17"\n}\n\ntasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {\n    kotlinOptions {\n        jvmTarget = "17"\n    }\n}\n'''
+              p.write_text(s)
+          print("Applied explicit JavaCompile and KotlinCompile JVM 17 targets")
+          print("--- app/build.gradle.kts tail ---")
+          print("\\n".join(p.read_text().splitlines()[-30:]))
+          PY
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Verify compiler target configuration
+        shell: bash
+        run: |
+          grep -n -A8 -B2 'force Java and Kotlin compile task targets' app/build.gradle.kts
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Build debug APK
+        shell: bash
+        run: gradle --no-daemon --stacktrace assembleDebug
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: KIP-GOLD-SCALPER-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7
