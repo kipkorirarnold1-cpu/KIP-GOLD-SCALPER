@@ -1,1 +1,0 @@
-# KIP-GOLD-SCALPER
